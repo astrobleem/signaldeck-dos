@@ -6,6 +6,8 @@
 
 #define ROOT "/pub/modules/Video%20Game%20Music/"
 #define LEAF ROOT "A%20Platform/"
+#define PRO "/pub/modules/Protracker/"
+#define PRO_LEAF PRO "Demo/"
 #define LONG_TRACK "This%20is%20a%20realistic%20long%20track%20name%20that%20exceeds%20a%20classic%20DOS%20command%20tail%20for%20sure.vgz"
 static const char index_html[] =
     "<a href=\"../\">Parent</a><a href=\"A%20Platform/\">A Platform</a>\n"
@@ -33,6 +35,23 @@ int main(int argc, char **argv)
     long size;
     FILE *f;
 
+    if(argc==4 && !strcmp(argv[1],"-quiet") && !strcmp(argv[2],"-10")) {
+        static const char host[]="http://ftp.modland.com:80";
+        if(strncmp(argv[3],host,sizeof(host)-1)) return 1;
+        u=argv[3]+sizeof(host)-1;
+        setmode(1,O_BINARY);
+        if(!strcmp(u,PRO)) {fputs("<a href=\"Demo/\">Demo</a>",stdout);return 21;}
+        if(!strcmp(u,PRO_LEAF)) {
+            fputs("<a href=\"early%20light.mod\">Early Light</a>",stdout);return 21;
+        }
+        if(strcmp(u,PRO_LEAF "early%20light.mod")) return 45;
+        f=fopen("EARLY.MOD","rb");
+        if(!f) return 1;
+        while((n=fread(buf,1,sizeof(buf),f))!=0)
+            if(fwrite(buf,1,n,stdout)!=n) {fclose(f);return 1;}
+        fclose(f);
+        return 21;
+    }
     if (argc != 7 || strcmp(argv[1], "-target") ||
         strcmp(argv[2], "ftp.modland.com") || strcmp(argv[3], "80") ||
         strcmp(argv[4], "-bin") || strcmp(argv[5], "-w"))
@@ -53,12 +72,19 @@ int main(int argc, char **argv)
         fputs(body, stdout);
         return 0;
     }
+    if (!strcmp(u,PRO) || !strcmp(u,PRO_LEAF)) {
+        if(head) return 1;
+        body=!strcmp(u,PRO)?"<a href=\"Demo/\">Demo</a>":
+             "<a href=\"early%20light.mod\">Early Light</a>";
+        headers(strlen(body));fputs(body,stdout);return 0;
+    }
     if (!strcmp(u, LEAF "Huge.vgm")) {
         if (!head) return 1;
         headers(614400L);
         return 0;
     }
-    if (!strcmp(u, LEAF "Raw.vgm") || !strcmp(u, LEAF "WrongSize.vgm"))
+    if (!strcmp(u,PRO_LEAF "early%20light.mod")) path="EARLY.MOD";
+    else if (!strcmp(u, LEAF "Raw.vgm") || !strcmp(u, LEAF "WrongSize.vgm"))
         path = "RAW.BIN";
     else if (!strcmp(u, LEAF "Tandy.vgz") || !strcmp(u, LEAF LONG_TRACK))
         path = "TANDY.BIN";

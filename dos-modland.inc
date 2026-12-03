@@ -13,14 +13,16 @@
 #ifndef SD_MOD_PORT
 #define SD_MOD_PORT "80"
 #endif
-#define MOD_ROOT "/pub/modules/Video%20Game%20Music/"
+#define VGM_ROOT "/pub/modules/Video%20Game%20Music/"
+#define MOD_ROOT "/pub/modules/Protracker/"
+static const char *root;
 #define MOD_URL 240
 #define MOD_HEADER_MAX 8192UL
 #define MOD_NO_LENGTH (~0UL)
-#define MOD_LIST_MAX (256UL * 1024UL)
+#define MOD_LIST_MAX (4UL * 1024UL * 1024UL)
 #define MOD_PER_PAGE 14
 
-enum mod_kind { MOD_SKIP, MOD_DIR, MOD_VGM, MOD_VGZ };
+enum mod_kind { MOD_SKIP, MOD_DIR, MOD_VGM, MOD_VGZ, MOD_MODULE };
 struct mod_item {
     char part[MOD_URL + 1];
     enum mod_kind kind;
@@ -68,6 +70,7 @@ static enum mod_kind mod_decode(const char *part, char *view)
     if (dir) return MOD_DIR;
     if (j >= 4 && !stricmp(view + j - 4, ".vgm")) return MOD_VGM;
     if (j >= 4 && !stricmp(view + j - 4, ".vgz")) return MOD_VGZ;
+    if (j >= 4 && !stricmp(view + j - 4, ".mod")) return MOD_MODULE;
     return MOD_SKIP;
 }
 
@@ -242,6 +245,43 @@ fail:
     return -1;
 }
 
+/* mTCP's NC can wrap a 16-bit pointer on a large HTTP transfer. HTGET
+ * handles the larger ProTracker listings and tracks. Keep the existing
+ * NC path for deep VGM URLs, which may exceed DOS's EXEC command tail. */
+static int mod_htget(const char *path,char name[13],unsigned long limit,
+                     unsigned long *bytes)
+{
+    char url[MOD_URL+sizeof(SD_MOD_HOST)+sizeof(SD_MOD_PORT)+12];
+    const char *args[5];
+    int dst, saved, result=-1;
+    long length;
+    sprintf(url,"http://%s:%s%s",SD_MOD_HOST,SD_MOD_PORT,path);
+    if(strlen(url)+sizeof(" -quiet -10 ")>126) {
+        puts("This ProTracker URL is too long for DOS HTGET. Try a shorter track path.");
+        return -1;
+    }
+    dst=mod_temp(name);
+    if(dst<0) {puts("Could not create a temporary download file.");return -1;}
+    fflush(stdout);
+    args[0]="HTGET.EXE";args[1]="-quiet";args[2]="-10";args[3]=url;args[4]=NULL;
+    saved=dup(1);
+    if(saved>=0) {
+        if(dup2(dst,1)>=0) result=spawnvp(P_WAIT,args[0],args);
+        if(dup2(saved,1)<0) result=-1;
+        close(saved);
+    }
+    length=lseek(dst,0L,SEEK_END);
+    close(dst);
+    if(result==21 && length>0 && (unsigned long)length<=limit) {
+        *bytes=(unsigned long)length;
+        return 0;
+    }
+    unlink(name);
+    puts(result<0?"Put mTCP HTGET.EXE on PATH to browse or play downloaded MODs.":
+                  "Incomplete, unsupported, or oversized Modland reply; nothing saved.");
+    return -1;
+}
+
 static int mod_raw(const char *file)
 {
     struct vgm score;
@@ -315,6 +355,55 @@ static int mod_line(char *buffer, unsigned size)
     return 1;
 }
 
+static char dos_mod_helper[128] = "SDMOD.EXE";
+
+static void init_mod_helper(const char *self)
+{
+    const char *p=self, *dir=self;
+    unsigned n;
+    for(;*p;++p) if(*p=='\\' || *p=='/' || *p==':') dir=p+1;
+    n=(unsigned)(dir-self);
+    if(n && n+sizeof("SDMOD.EXE")<=sizeof(dos_mod_helper)) {
+        memcpy(dos_mod_helper,self,n);
+        strcpy(dos_mod_helper+n,"SDMOD.EXE");
+    }
+}
+
+static int is_mod(const char *file)
+{
+    unsigned n=strlen(file);
+    return n>4 && !stricmp(file+n-4,".MOD");
+}
+
+static int run_mod(const char *file,int check)
+{
+    const char *args[4];
+    args[0]=dos_mod_helper;args[1]=check?"--check":"--sb";args[2]=file;args[3]=NULL;
+    fflush(stdout);
+    return spawnv(P_WAIT,args[0],args);
+}
+
+static void play_mod(const char *file)
+{
+    char choice[12];
+    if(access(dos_mod_helper,0)!=0) {
+        puts("MOD playback is not installed; saved file kept.");
+        return;
+    }
+    if(run_mod(file,1)!=0) {
+        puts("MOD playback skipped; saved file kept.");
+        return;
+    }
+    if(!getenv("BLASTER")) {
+        puts("Configure BLASTER for Sound Blaster playback; saved file kept.");
+        return;
+    }
+    puts("S Sound Blaster (real-time MOD)");
+    printf("Choice (Enter keeps the file without playing): ");
+    if(mod_line(choice,sizeof(choice)) && !stricmp(choice,"s"))
+        if(run_mod(file,0)!=0) puts("Unable to play this MOD; saved file kept.");
+}
+
 static void mod_download(const char *url, enum mod_kind kind)
 {
     char tmp[13], plain[13], dest[13], answer[12];
@@ -324,6 +413,10 @@ static void mod_download(const char *url, enum mod_kind kind)
     FILE *data;
     long n = -1;
 
+    if (kind == MOD_MODULE) {
+        printf("Download this track? (y/N) ");
+        if(!mod_line(answer,sizeof(answer)) || stricmp(answer,"y")) return;
+    }
     if (kind == MOD_VGZ) {
         puts("SignalDeck will unpack VGZ and check Tandy compatibility.");
         puts("Other chips are saved as VGZ for later, not converted.");
@@ -331,12 +424,16 @@ static void mod_download(const char *url, enum mod_kind kind)
         if (!mod_line(answer, sizeof(answer)) || stricmp(answer, "y"))
             return;
     }
-    if (mod_http(url, 1, tmp, MAX_FILE, &size)) return;
-    if (size < (kind == MOD_VGM ? 65UL : 20UL)) {
-        puts("No usable Content-Length (limit 512 KiB); track not fetched.");
-        return;
+    if(kind==MOD_MODULE) {
+        if(mod_htget(url,tmp,MAX_FILE,&size)) return;
+    } else {
+        if (mod_http(url, 1, tmp, MAX_FILE, &size)) return;
+        if (size < (kind == MOD_VGM ? 65UL : 20UL)) {
+            puts("No usable Content-Length (limit 512 KiB); track not fetched.");
+            return;
+        }
+        if (mod_http(url, 0, tmp, size, &declared)) return;
     }
-    if (mod_http(url, 0, tmp, size, &declared)) return;
     data = fopen(tmp, "rb");
     if (data) {
         if (!fseek(data, 0L, SEEK_END)) n = ftell(data);
@@ -349,6 +446,8 @@ static void mod_download(const char *url, enum mod_kind kind)
             save = plain;
         else
             ext = "VGZ";
+    } else if (ok && kind == MOD_MODULE) {
+        ext = "MOD";
     } else if (ok) {
         ok = mod_raw(tmp);
     }
@@ -357,6 +456,7 @@ static void mod_download(const char *url, enum mod_kind kind)
     else if (mod_publish(save, ext, dest)) {
         printf("Saved %s\n", dest);
         if (!strcmp(ext, "VGM")) printf("Play with SIGNAL /TANDY %s\n", dest);
+        else if(!strcmp(ext,"MOD")) play_mod(dest);
         else puts("Archived only. This score does not pass the Tandy PSG check.");
     } else
         puts("Could not save a new TRACKnnn file.");
@@ -375,7 +475,7 @@ static int mod_contains(const char *name, const char *search)
 static void mod_back(char *url)
 {
     char *slash;
-    if (strlen(url) <= sizeof(MOD_ROOT) - 1) return;
+    if (strlen(url) <= strlen(root)) return;
     url[strlen(url) - 1] = 0;
     slash = strrchr(url, '/');
     slash[1] = 0;
@@ -389,14 +489,15 @@ static unsigned mod_page(FILE *in, const char *url, const char *filter,
     unsigned seen = 0, printed = 0, start = page * MOD_PER_PAGE;
     *more = 0;
     rewind(in);
-    printf("\nModland / %.62s\n", url + sizeof(MOD_ROOT) - 1);
+    printf("\nModland %s / %.56s\n",strcmp(root,MOD_ROOT)?"VGM":"ProTracker",url+strlen(root));
     if (*filter) printf("Filter: %.60s\n", filter);
     while (mod_next(in, &item, view)) {
         const char *label;
         if (!mod_contains(view, filter)) continue;
         if (seen++ < start) continue;
         if (printed == MOD_PER_PAGE) { *more = 1; break; }
-        label = item.kind == MOD_DIR ? "/" : item.kind == MOD_VGZ ? " [VGZ]" : " [VGM]";
+        label = item.kind == MOD_DIR ? "/" : item.kind == MOD_VGZ ? " [VGZ]" :
+                item.kind == MOD_MODULE ? " [MOD]" : " [VGM]";
         mod_items[printed++] = item;
         printf(" %2u  %.60s%s\n", printed, view, label);
     }
@@ -404,9 +505,9 @@ static unsigned mod_page(FILE *in, const char *url, const char *filter,
     return printed;
 }
 
-static int dos_modland(void)
+static int dos_modland(int modules)
 {
-    char url[MOD_URL + 1] = MOD_ROOT, selected[MOD_URL + 1];
+    char url[MOD_URL + 1], selected[MOD_URL + 1];
     char tmp[13], line[64], filter[63], *end;
     int quit = 0, more, newdir;
     unsigned page, shown;
@@ -415,12 +516,15 @@ static int dos_modland(void)
     FILE *listing;
 
     if (!getenv("MTCPCFG")) {
-        puts("Modland needs a packet driver, mTCP NC.EXE on PATH, and MTCPCFG.");
+        puts("Modland needs a packet driver, MTCPCFG, and mTCP HTGET.EXE and NC.EXE on PATH.");
         return 1;
     }
+    root=modules?MOD_ROOT:VGM_ROOT;
+    strcpy(url,root);
     while (!quit) {
-        if (mod_http(url, 0, tmp, MOD_LIST_MAX, &declared)) {
-            if (!strcmp(url, MOD_ROOT)) return 1;
+        if ((!strcmp(root,MOD_ROOT)?mod_htget(url,tmp,MOD_LIST_MAX,&declared):
+             mod_http(url,0,tmp,MOD_LIST_MAX,&declared))) {
+            if (!strcmp(url, root)) return 1;
             mod_back(url);
             continue;
         }
@@ -431,13 +535,17 @@ static int dos_modland(void)
         newdir = 0;
         while (!quit && !newdir) {
             shown = mod_page(listing, url, filter, page, &more);
-            printf("Number, /filter, B back, Q quit%s%s: ",
+            printf("Number, /filter, M MOD, V VGM, B back, Q quit%s%s: ",
                    more ? ", N next" : "", page ? ", P previous" : "");
             if (!mod_line(line, sizeof(line)) || !stricmp(line, "q"))
                 quit = 1;
             else if (!stricmp(line, "b")) {
-                if (!strcmp(url, MOD_ROOT)) quit = 1;
+                if (!strcmp(url, root)) quit = 1;
                 else { mod_back(url); newdir = 1; }
+            } else if (!stricmp(line,"m") || !stricmp(line,"v")) {
+                root=tolower((unsigned char)line[0])=='m'?MOD_ROOT:VGM_ROOT;
+                strcpy(url,root);
+                newdir=1;
             } else if (!stricmp(line, "n") && more)
                 ++page;
             else if (!stricmp(line, "p") && page)

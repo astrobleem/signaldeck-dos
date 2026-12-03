@@ -105,19 +105,11 @@ static int tandy_score(int fd, struct vgm *g)
 
 #include "dos-modland.inc"
 
-int main(int argc, char **argv)
+static int tandy_play(const char *path,int check)
 {
     struct vgm g;
-    int fd, result, check;
-    const char *path;
-    if (argc == 2 && !stricmp(argv[1], "/MODLAND"))
-        return dos_modland();
-    check = argc == 3 && !stricmp(argv[1], "/CHECK");
-    if (argc != 3 || (!check && stricmp(argv[1], "/TANDY"))) {
-        fputs("SignalDeck for DOS\nUsage: SIGNAL /TANDY|/CHECK FILE.VGM\n       SIGNAL /MODLAND\n", stderr);
-        return 2;
-    }
-    path = argv[2];
+    int fd, result;
+    stopped=0;
     if (!check && !real_mode()) {
         fputs("Requires real-mode DOS; no I/O performed\n", stderr);
         return 1;
@@ -162,5 +154,35 @@ invalid:
     close(fd);
     if (stopped) return 3;
     fputs("Unsupported or truncated Tandy PSG VGM; no hardware writes\n", stderr);
+    return 2;
+}
+
+
+int main(int argc,char **argv)
+{
+    char input[80];
+    int check;
+    init_mod_helper(argv[0]);
+    if(argc==1) {
+        for(;;) {
+            puts("\nSignalDeck\n  B  Browse Modland\n  P  Play a saved track\n  Q  Quit");
+            printf("Choose: ");
+            if(!mod_line(input,sizeof(input)) || !stricmp(input,"q")) return 0;
+            if(!stricmp(input,"b")) dos_modland(access(dos_mod_helper,0)==0);
+            else if(!stricmp(input,"p")) {
+                printf("Saved track filename (Enter goes back): ");
+                if(!mod_line(input,sizeof(input))) return 0;
+                if(is_mod(input)) play_mod(input);
+                else if(*input) tandy_play(input,0);
+            }
+        }
+    }
+    if(argc==2 && !stricmp(argv[1],"/MODLAND")) return dos_modland(0);
+    check=argc==3 && !stricmp(argv[1],"/CHECK");
+    if(argc==3 && is_mod(argv[2]) && (check || !stricmp(argv[1],"/PLAY")))
+        return run_mod(argv[2],check)!=0;
+    if(argc==3 && (check || !stricmp(argv[1],"/TANDY")))
+        return tandy_play(argv[2],check);
+    fputs("Run SIGNAL for the text-mode music menu.\n",stderr);
     return 2;
 }
