@@ -68,6 +68,9 @@ static int until(unsigned long samples)
         next = chip_next_event(elapsed);
         if (elapsed >= deadline)
             return 0;
+        /* Draw only during spare wait time, never on a late event. */
+        if (meter_live && elapsed >= meter_due && deadline - elapsed >= 5000L)
+            meter_poll(elapsed);
         if (next < deadline) next -= elapsed;
         else next = deadline - elapsed;
         if (fade_from != 0xffffffffUL) {

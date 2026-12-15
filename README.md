@@ -21,6 +21,22 @@ each sample under 64 KiB. Esc stops playback. It does not play XM or S3M.
 Tandy PSG playback is unchanged and still works on an 8088. Select a VGM
 from **P**, or run `SIGNAL /TANDY BOOTRIFF.VGM`.
 
+On a PC without a Tandy chip, press **S** at the top-level menu, or run
+`SIGNAL /SPEAKER BOOTRIFF.VGM`. This plays one loudest active tone at
+a time through the IBM PC speaker, holding the current voice on ties.
+Noise, volume dynamics and chords are not reproduced. Use the same
+single-chip Tandy VGMs as above, not MODs. It won't take over an already
+sounding speaker. Esc stops and restores the speaker gate. The regular
+**P** and `/TANDY` paths never switch outputs automatically.
+
+Press **M** at the main menu to toggle level bars for VGM playback, or
+append `/METERS` to `SIGNAL /TANDY BOOTRIFF.VGM` or
+`SIGNAL /SPEAKER BOOTRIFF.VGM`. Off by default. On page zero in 40- or
+80-column colour text, the bars show the score's three tone levels and
+noise level, or the single selected speaker voice. Updates only run in
+spare wait time, so very dense tracks can refresh more slowly. The
+speaker bar shows the selected PSG level, not a change in speaker volume.
+
 ![SignalDeck playing BOOTRIFF on an emulated Tandy 1000](screenshots/playing.png)
 
 *DOSBox-X capture during Tandy PSG playback of the included BOOTRIFF demo.*

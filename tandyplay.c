@@ -3,13 +3,24 @@
  * before any sound-chip access; see stream.inc for the streaming core. */
 #define MAX_FILE (512UL * 1024UL)
 #define MAX_SAMPLES (600UL * 44100UL)
+static unsigned char meter_live;
+static long meter_due;
+static void meter_poll(long elapsed);
 #include "stream.inc"
 #include "fade.inc"
+#include "dos-speaker.inc"
+#include "dos-meters.inc"
 
 static unsigned char touched;
 static int latched = -1;
 
-static void psg_write(unsigned char v) { dos_psg_write(v); }
+static void psg_write(unsigned char v)
+{
+    if (speaker)
+        speaker_dirty = 1;
+    else
+        dos_psg_write(v);
+}
 
 static int tandy_rom(void)
 {
@@ -21,6 +32,8 @@ static int tandy_rom(void)
 static long chip_next_event(long elapsed)
 {
     (void)elapsed;
+    if (speaker_dirty)
+        speaker_update();
     return NO_EVENT;
 }
 
@@ -74,7 +87,9 @@ static int chip_command(int cmd, int fd, unsigned long end, int play)
 static void cleanup(void)
 {
     unsigned int ch;
-    if (touched)
+    if (speaker)
+        speaker_stop();
+    else if (touched)
         for (ch = 0; ch < 4; ++ch)
             psg_write(0x9f + (ch << 5));
 }
@@ -105,16 +120,19 @@ static int tandy_score(int fd, struct vgm *g)
 
 #include "dos-modland.inc"
 
-static int tandy_play(const char *path,int check)
+static int tandy_play(const char *path,int check,int pc)
 {
     struct vgm g;
     int fd, result;
-    stopped=0;
+    stopped = touched = speaker_used = speaker_dirty = 0;
+    speaker = (unsigned char)pc;
+    speaker_divisor = 0;
+    speaker_voice = -1;
     if (!check && !real_mode()) {
         fputs("Requires real-mode DOS; no I/O performed\n", stderr);
         return 1;
     }
-    if (!check && !tandy_rom()) {
+    if (!check && !speaker && !tandy_rom()) {
         fputs("Tandy BIOS signature missing; no I/O performed\n", stderr);
         return 1;
     }
@@ -136,19 +154,35 @@ static int tandy_play(const char *path,int check)
         return 1;
     }
     looping = 0;
-    puts("Playing Tandy PSG (Esc stops)...");
+    if (speaker) {
+        speaker_gate = (unsigned char)(inp(0x61) & 3);
+        if (speaker_gate == 3) {
+            far_release();
+            fputs("PC speaker already in use; no hardware writes\n", stderr);
+            return 1;
+        }
+        puts("Playing PC speaker (one tone, Esc stops)...");
+    } else
+        puts("Playing Tandy PSG (Esc stops)...");
     latched = -1;
     fade_reset();
+    meter_start();
     clock_start();
     result = walk(-1, &g, 1);
     cleanup();
     clock_stop();
+    meter_stop();
     far_release();
     if (result) {
         fputs(stopped ? "Playback stopped; muted\n" : "Playback failed; muted\n", stderr);
         return stopped ? 3 : 1;
     }
-    puts("Playback complete; PSG muted");
+    if (speaker && !speaker_used) {
+        fputs("No audible tone channels; speaker mode omits noise\n", stderr);
+        return 2;
+    }
+    puts(speaker ? "Playback complete; speaker gate restored" :
+                   "Playback complete; PSG muted");
     return 0;
 invalid:
     close(fd);
@@ -163,17 +197,24 @@ int main(int argc,char **argv)
     char input[80];
     int check;
     init_mod_helper(argv[0]);
+    if(argc==4 && !stricmp(argv[3],"/METERS") &&
+       (!stricmp(argv[1],"/TANDY") || !stricmp(argv[1],"/SPEAKER"))) {
+        meter_wanted = 1;
+        --argc;
+    }
     if(argc==1) {
         for(;;) {
-            puts("\nSignalDeck\n  B  Browse Modland\n  P  Play a saved track\n  Q  Quit");
-            printf("Choose: ");
+            puts("\nSignalDeck\n  B  Browse Modland\n  P  Play a saved track\n  S  PC speaker (Tandy VGM)\n  Q  Quit");
+            printf("  M  VGM meters: %s\nChoose: ", meter_wanted ? "ON" : "OFF");
             if(!mod_line(input,sizeof(input)) || !stricmp(input,"q")) return 0;
-            if(!stricmp(input,"b")) dos_modland(access(dos_mod_helper,0)==0);
-            else if(!stricmp(input,"p")) {
+            if(!stricmp(input,"m")) meter_wanted = !meter_wanted;
+            else if(!stricmp(input,"b")) dos_modland(access(dos_mod_helper,0)==0);
+            else if(!stricmp(input,"p") || !stricmp(input,"s")) {
+                int pc = !stricmp(input,"s");
                 printf("Saved track filename (Enter goes back): ");
                 if(!mod_line(input,sizeof(input))) return 0;
-                if(is_mod(input)) play_mod(input);
-                else if(*input) tandy_play(input,0);
+                if(!pc && is_mod(input)) play_mod(input);
+                else if(*input) tandy_play(input,0,pc);
             }
         }
     }
@@ -182,7 +223,9 @@ int main(int argc,char **argv)
     if(argc==3 && is_mod(argv[2]) && (check || !stricmp(argv[1],"/PLAY")))
         return run_mod(argv[2],check)!=0;
     if(argc==3 && (check || !stricmp(argv[1],"/TANDY")))
-        return tandy_play(argv[2],check);
+        return tandy_play(argv[2],check,0);
+    if(argc==3 && !stricmp(argv[1],"/SPEAKER"))
+        return tandy_play(argv[2],0,1);
     fputs("Run SIGNAL for the text-mode music menu.\n",stderr);
     return 2;
 }
