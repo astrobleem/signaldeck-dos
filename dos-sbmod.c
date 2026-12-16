@@ -17,7 +17,7 @@ static unsigned long physical;
 static unsigned char __far *dma_buffer;
 static void (__interrupt __far *previous)(void);
 static volatile unsigned char completed;
-static volatile unsigned completed_tick;
+static volatile unsigned long completed_tick;
 static unsigned late_blocks;
 static int active,error,installed;
 
@@ -79,18 +79,25 @@ static int config(void)
 static void __interrupt __far on_irq(void)
 {
     (void)inp(base+14);      /* acknowledge the 8-bit DSP interrupt */
-    completed_tick=*(volatile unsigned __far *)MK_FP(0x40,0x6c);
+    completed_tick=*(volatile unsigned long __far *)MK_FP(0x40,0x6c);
     completed=1;
     outp(0x20,0x20);        /* acknowledge the master PIC */
 }
 
 static int wait_block(void)
 {
-    unsigned long start=dos_sb_ticks();
+    unsigned long start;
     if(kbhit() && getch()==27) return 1;
     if(!active) return 0;
-    if(completed && (unsigned)((unsigned)start-completed_tick)>2)
-        ++late_blocks;
+    /* Midnight resets the full BIOS count, not just its low word.
+     * Sample after seeing completion so an intervening IRQ cannot
+     * masquerade as a late block. */
+    if(completed) {
+        if(dos_sb_elapsed(completed_tick)>2) ++late_blocks;
+        active=0;
+        return 0;
+    }
+    start=dos_sb_ticks();
     while(!completed) {
         if(kbhit() && getch()==27) return 1;
         if(dos_sb_elapsed(start)>30) {
